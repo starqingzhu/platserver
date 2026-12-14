@@ -19,6 +19,7 @@ type sendTask struct {
 
 type RobotNotifier struct {
 	webhookURL string
+	gameServer string
 	client     *http.Client
 	queue      chan sendTask
 	done       chan struct{}
@@ -66,7 +67,7 @@ func (n *RobotNotifier) shutdown() {
 }
 
 func (n *RobotNotifier) send(userId string, bizType, body string) error {
-	msgType, payload := getBuilder(bizType).Build(userId, bizType, body)
+	msgType, payload := getBuilder(bizType).Build(n.gameServer, userId, bizType, body)
 
 	msg := map[string]interface{}{
 		"msgtype": msgType,

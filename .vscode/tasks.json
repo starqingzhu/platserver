@@ -4,7 +4,7 @@
         {
             "label": "copy-config-files",
             "type": "shell",
-            "command": "cp -f conf/.devops.yaml bin/ && mkdir -p config && cp -f conf/RobotNotice.yaml config/RobotNotice.yaml",
+            "command": "mkdir -p bin config && cp -f conf/.devops.yaml bin/ && cp -f conf/RobotNotice.yaml config/RobotNotice.yaml",
             "options": {
                 "cwd": "${workspaceFolder}"
             },

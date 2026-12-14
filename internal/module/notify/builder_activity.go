@@ -10,7 +10,7 @@ func init() {
 	RegisterBuilder("activity", MessageBuilderFunc(buildActivityMarkdown))
 }
 
-func buildActivityMarkdown(userId string, bizType, body string) (string, interface{}) {
+func buildActivityMarkdown(gameServer, userId string, bizType, body string) (string, interface{}) {
 	now := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02 15:04:05")
 
 	// WeChat markdown supports: info(gray) comment(gray) warning(yellow) red(red) green(green)
@@ -38,12 +38,13 @@ func buildActivityMarkdown(userId string, bizType, body string) (string, interfa
 
 	content := fmt.Sprintf(
 		"## <font color=\"%s\">服务告警通知</font>\n"+
+			">**游戏服：** %s\n"+
 			">**业务类型：** %s\n"+
 			">**用户ID：** %s\n"+
 			">**告警内容：**\n"+
 			"%s\n"+
 			">**时间：** %s",
-		color, bizType, userId, bodyBlock, now,
+		color, gameServer, bizType, userId, bodyBlock, now,
 	)
 	return "markdown", &wechatMarkdown{Content: content}
 }

@@ -15,6 +15,7 @@ const configFileName = "RobotNotice.yaml"
 
 type robotNoticeConfig struct {
 	WebhookURL string `yaml:"webhookURL"`
+	GameServer string `yaml:"gameServer"`
 }
 
 func LoadConfig(configDir string) error {
@@ -36,6 +37,7 @@ func LoadConfig(configDir string) error {
 
 	n := &RobotNotifier{
 		webhookURL: cfg.WebhookURL,
+		gameServer: cfg.GameServer,
 		client:     &http.Client{Timeout: 10 * time.Second},
 		queue:      make(chan sendTask, queueSize),
 	}
