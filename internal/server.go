@@ -5,6 +5,7 @@ import (
 	"common/defines"
 	cetcd "common/etcd"
 	"fmt"
+	"golib/etcd"
 	gohttp "golib/http"
 	"golib/node"
 	"golib/utils"
@@ -16,6 +17,7 @@ import (
 	"platserver/internal/module/notify"
 	hrouter "platserver/internal/router/http"
 	rpcservice "platserver/internal/router/rpc"
+	"reflect"
 
 	"github.com/gin-gonic/gin"
 )
@@ -23,6 +25,8 @@ import (
 type Server struct {
 	GitCommitSha1 string
 	CompileDate   string
+
+	devopsStop func() // 停止 .devops.yaml 热加载监控
 }
 
 func (s *Server) Name() string {
@@ -49,19 +53,98 @@ func (s *Server) LoadConfig() {
 	config.Default.RpcCfg = cfg.RpcCfg
 	config.Default.LogCfg = cfg.LogCfg
 	config.Default.PprofCfg = cfg.PprofCfg
-
-	if len(cfg.Etcd) > 0 {
-		etcdCfg := cfg.Etcd[0]
-		etcdHost := fmt.Sprintf("%s:%d", etcdCfg.Host, etcdCfg.Port)
-		config.Default.EtcdCfg.EndPoints = []string{etcdHost}
-		config.Default.EtcdCfg.Username = etcdCfg.Username
-		config.Default.EtcdCfg.Password = etcdCfg.Password
-	}
+	config.Default.EtcdCfg = buildEtcdConfig(cfg)
 
 	zaplog.LoggerSugar.Infof("LoadConfig: configuration loaded successfully")
 }
 
+// buildEtcdConfig 由 yaml 配置构建 etcd 配置（启动加载与热加载比较共用）
+func buildEtcdConfig(cfg *yamlcfg.YamlCfg) etcd.EtcdConfig {
+	var ec etcd.EtcdConfig
+	if len(cfg.Etcd) > 0 {
+		etcdCfg := cfg.Etcd[0]
+		etcdHost := fmt.Sprintf("%s:%d", etcdCfg.Host, etcdCfg.Port)
+		ec.EndPoints = []string{etcdHost}
+		ec.Username = etcdCfg.Username
+		ec.Password = etcdCfg.Password
+	}
+	return ec
+}
+
+// startDevopsWatcher 监控 bin/.devops.yaml，变更后热加载动态配置项。
+func (s *Server) startDevopsWatcher() {
+	stop, err := yamlcfg.WatchYamlCfg(s.applyHotReloadConfig)
+	if err != nil {
+		zaplog.LoggerSugar.Warnf("startDevopsWatcher: %v", err)
+		return
+	}
+	s.devopsStop = stop
+}
+
+// applyHotReloadConfig 应用 .devops.yaml 中允许热生效的字段。
+// 只赋值运行时可生效的部分：rpc.server/client、logCfg.developMode 等在启动时固化
+// （rpc 客户端超时随连接建立固化），保持 config.Default 与"当前实际生效的配置"一致，
+// 不做整块结构体赋值。
+// 连接/绑定类字段（game/cluster/module/configDir/lbs/redis/etcd/mongodb/http/metricsCfg/pprof）
+// 修改后仅告警提示需重启，见 warnStaticFieldsIfChanged。
+func (s *Server) applyHotReloadConfig(cfg *yamlcfg.YamlCfg) {
+	config.Default.LogCfg.LogLevel = cfg.LogCfg.LogLevel
+	zaplog.UpdateAllNamedLogLevels(cfg.LogCfg.LogLevel)
+
+	zaplog.LoggerSugar.Infof("applyHotReloadConfig: 热生效 logCfg.logLevel(%s)", cfg.LogCfg.LogLevel)
+	s.warnStaticFieldsIfChanged(cfg)
+}
+
+// warnStaticFieldsIfChanged 对比新配置与当前生效配置，启动时固化的字段被修改时告警提示需重启。
+// 包括：连接/绑定类字段，以及热加载字段中启动时固化的子字段（rpc.server/client、logCfg.developMode）。
+// platserver 启动时未从 yaml 构建 redis/mongodb 配置（不使用），故不参与比较。
+func (s *Server) warnStaticFieldsIfChanged(cfg *yamlcfg.YamlCfg) {
+	var changed []string
+	if cfg.Game != config.Default.Game {
+		changed = append(changed, "game")
+	}
+	if cfg.Cluster != config.Default.Cluster {
+		changed = append(changed, "cluster")
+	}
+	if cfg.Module != config.Default.ModuleName {
+		changed = append(changed, "module")
+	}
+	if cfg.ConfigDir != config.Default.ConfigDir {
+		changed = append(changed, "configDir")
+	}
+	if !reflect.DeepEqual(cfg.LbsCfg, config.Default.LbsCfg) {
+		changed = append(changed, "lbs")
+	}
+	if !reflect.DeepEqual(cfg.HttpCfg, config.Default.HttpCfg) {
+		changed = append(changed, "http")
+	}
+	if !reflect.DeepEqual(cfg.PprofCfg, config.Default.PprofCfg) {
+		changed = append(changed, "pprof")
+	}
+	if !reflect.DeepEqual(cfg.MetricsCfg, config.Default.MetricsCfg) {
+		changed = append(changed, "metricsCfg")
+	}
+	if etcdCfg := buildEtcdConfig(cfg); !reflect.DeepEqual(etcdCfg, config.Default.EtcdCfg) {
+		changed = append(changed, "etcd")
+	}
+	if !reflect.DeepEqual(cfg.RpcCfg.Server, config.Default.RpcCfg.Server) {
+		changed = append(changed, "rpc.server")
+	}
+	if !reflect.DeepEqual(cfg.RpcCfg.Client, config.Default.RpcCfg.Client) {
+		changed = append(changed, "rpc.client")
+	}
+	if cfg.LogCfg.DevelopMode != config.Default.LogCfg.DevelopMode {
+		changed = append(changed, "logCfg.developMode")
+	}
+	if len(changed) > 0 {
+		zaplog.LoggerSugar.Warnf("applyHotReloadConfig: 以下字段已修改但需重启进程才能生效: %v", changed)
+	}
+}
+
 func (s *Server) OnInit() {
+	// watch bin/.devops.yaml，热加载动态配置项（LoadConfig 已在此前完成配置加载）
+	s.startDevopsWatcher()
+
 	s.initServerNodeInfo()
 
 	cetcd.InitAndWatchServerType(false, defines.PlatServer.String())
@@ -85,6 +168,12 @@ func (s *Server) OnClose() {
 	notify.Shutdown()
 	rpcservice.Close()
 	cetcd.Close()
+
+	// 停止 .devops.yaml 热加载监控
+	if s.devopsStop != nil {
+		s.devopsStop()
+		s.devopsStop = nil
+	}
 }
 
 // initConfigFiles 加载 config 目录下的业务配置文件。
